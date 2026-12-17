@@ -46,9 +46,21 @@ test("thinking-only aborted originals still generate a self-limiting recovery no
   const out = prepareHistoryForSend({ messages, entries, blocks: [], reasoningDrop: { drop: true }, degenerationGuard: { minRun: 100 } });
   assert.equal(out.recoveryRun?.count, 500);
   assert.equal(out.messages.length, 2, "user plus recovery notice, without the textless assistant");
+  assert.deepEqual(out.origins, ["u", undefined], "synthetic recovery notice has no source entry");
   const continued = [...entries, entry("next", assistant([{ type: "text", text: "recovered" }]))];
   const next = prepareHistoryForSend({ messages: entriesToCoreMessages(continued), entries: continued, blocks: [], reasoningDrop: { drop: true }, degenerationGuard: { minRun: 100 } });
   assert.equal(next.recoveryRun, undefined);
+});
+
+test("prepareHistoryForSend tracks entry origins for every outbound message", () => {
+  const entries = [
+    entry("u", user("go")),
+    entry("a", assistant([{ type: "text", text: "done" }])),
+    entry("u2", user("next")),
+  ];
+  const out = prepare(entries);
+  assert.deepEqual(out.origins, ["u", "a", "u2"]);
+  assert.deepEqual(out.messages.map((m) => m.role), ["user", "assistant", "user"]);
 });
 
 test("final pairing sees host-tail calls/results and preserves the host toolset", () => {

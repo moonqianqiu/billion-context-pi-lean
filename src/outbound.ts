@@ -32,9 +32,10 @@ export function prepareHistoryForSend({ messages, blocks, entries, reasoningDrop
       originals.set(entry.id, { role: "user", content } as AgentMessage);
     }
   }
+  const origins: Array<string | undefined> = [];
   // Lean drops acp_summary_ messages: their full text lives in the matching
   // compress-call arguments, replacing the kernel's 200-character stub.
-  const rebuilt = inlineBlockSummaries(coreOutToAgentMessages(messages, originals), blocks);
+  const rebuilt = inlineBlockSummaries(coreOutToAgentMessages(messages, originals, origins), blocks);
   const withoutThinking = dropCompressReasoning(rebuilt, reasoningDrop);
   const droppedThinkingChars = withoutThinking === rebuilt ? 0 : countThinkingChars(rebuilt) - countThinkingChars(withoutThinking);
   const cfg = resolveDegenerationGuard(degenerationGuard);
@@ -44,9 +45,13 @@ export function prepareHistoryForSend({ messages, blocks, entries, reasoningDrop
   const collapsed = collapseAssistantDegeneration(withoutThinking, cfg);
   const maxCollapsedRun = collapsed.evidence.reduce((max, e) => e.runs.reduce((m, r) => Math.max(m, r.count), max), 0);
   const recoveryRun = tailRuns ? [...tailRuns].sort((a, b) => b.count - a.count)[0] : undefined;
-  if (tailRuns) collapsed.messages.push(degenerationNotice(tailRuns));
+  if (tailRuns) {
+    collapsed.messages.push(degenerationNotice(tailRuns));
+    origins.push(undefined);
+  }
   return {
     messages: collapsed.messages,
+    origins,
     droppedThinkingChars,
     collapsedMessages: collapsed.evidence.length,
     maxCollapsedRun,

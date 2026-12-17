@@ -25,6 +25,7 @@ import type { NudgeSectionsConfig } from "./surface.js";
 import { extractText, protectLatestUserMessage, rememberEmergencyTruncation, ACP_NUDGE_CUSTOM_TYPE, type AcpNudgeRecord } from "./messages.js";
 import { liveOnlyTailCached } from "./live-only-tail.js";
 import { prepareHistoryForSend, finalizeOutboundMessages } from "./outbound.js";
+import { reinsertHostSystemMessages } from "./system-passthrough.js";
 import { buildAcpSystemPrompt } from "./system-prompt.js";
 import { applyStripImages } from "./strip-images.js";
 import { applyFoldAnchor, claudeFoldAnchorMode, earliestRef, laterAnchorStart, type FoldAnchorMode } from "./fold-anchor.js";
@@ -282,11 +283,24 @@ function wireBeforeProviderRequest(pi: ExtensionAPI, runtime: AcpRuntime, standD
   });
 }
 
-// The core integration: Pi's `context` event fires before every LLM call with the
-// messages about to be sent. We run acp-kernel's processTurn (prune + ref-tag +
+// The core integration: Pi's context transform fires before every LLM call with
+// the messages about to be sent. We run acp-kernel's processTurn (prune + ref-tag +
 // nudge decision) and return the transformed AgentMessage[].
+//
+// Pi 1.x strips system messages from `context` and collapses them into one
+// leading head whenever a `context` handler returns a changed list. To keep
+// the host's incremental prompt/tool patches (and their cache prefix), use
+// `context_with_system` when the host emits it; older hosts keep the legacy
+// `context` path (detected lazily on the first request).
 function wireContextTransform(pi: ExtensionAPI, runtime: AcpRuntime, standDownIfProxied: (ctx: ExtensionContext) => boolean, idle?: IdleCompactHandle): void {
-  pi.on("context", async (event, ctx) => {
+  let hostUsesContextWithSystem = false;
+  let legacyContextTransformed = false;
+
+  const transform = async (
+    inputMessages: AgentMessage[],
+    ctx: ExtensionContext,
+    fullInput?: AgentMessage[],
+  ): Promise<AgentMessage[] | undefined> => {
     // Stood down for the proxy: leave the context completely
     // untouched — no ref tags, no compression, no nudge. Returning undefined
     // makes pi send the original messages verbatim.
@@ -412,7 +426,7 @@ function wireContextTransform(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
       debug.event("context-in", {
         sid,
         modelId,
-        eventMsgs: event.messages?.length ?? 0,
+        eventMsgs: inputMessages.length,
         entries: entries.length,
         coreMsgs: coreMessages.length,
         tokenCount,
@@ -548,6 +562,7 @@ function wireContextTransform(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
       degenerationGuard: runtime.adapter.degenerationGuard,
     });
     let rebuilt = history.messages;
+    let origins = history.origins;
     if (history.droppedThinkingChars > 0) {
       debug.event("reasoning-drop", { sid, droppedChars: history.droppedThinkingChars, drop: reasoningDrop.drop, threshold: reasoningDrop.threshold });
     }
@@ -650,6 +665,7 @@ function wireContextTransform(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
       if (!alreadyShown) {
         const prompts = nudgePrompts(runtime);
         rebuilt.push(nudgeMessage(turn.nudge, turn.state.blocks.filter((b) => b.active), prompts, activeNudgeSections(runtime, ctx)));
+        origins.push(undefined);
         nudgeInjected = true;
         const rendered = renderNudgeText(turn.nudge, prompts, activeNudgeSections(runtime, ctx));
         const top = [...turn.nudge.compressibleRanges].sort((a, b) => b.tokens - a.tokens)[0];
@@ -687,6 +703,7 @@ function wireContextTransform(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
       if (ranges.length > 0) {
         const forced = { ...turn.nudge, compressibleRanges: ranges };
         rebuilt.push(nudgeMessage(forced, turn.state.blocks.filter((b) => b.active), nudgePrompts(runtime), activeNudgeSections(runtime, ctx)));
+        origins.push(undefined);
         logInfo("idle-compact", { sid, event: "nudge-injected", ranges: ranges.length });
       }
     }
@@ -699,13 +716,20 @@ function wireContextTransform(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
       }
     }
 
-    // Phase 3: host restoration and FINAL tool-pair sanitization.
+    // Phase 3: host restoration and FINAL tool-pair sanitization. In full-
+    // transcript mode `inputMessages` has no system messages (the host's
+    // system messages are reinserted after this phase), so sanitize the
+    // conversation view first and keep its entry origins aligned.
+    const originByMessage = new Map<AgentMessage, string | undefined>();
+    for (let i = 0; i < rebuilt.length; i++) originByMessage.set(rebuilt[i]!, origins[i]);
+    const liveTail = liveOnlyTailCached(sid, entries, inputMessages);
     const outbound = finalizeOutboundMessages({
-      messages: rebuilt, liveMessages: event.messages,
-      liveTail: liveOnlyTailCached(sid, entries, event.messages),
+      messages: rebuilt, liveMessages: inputMessages,
+      liveTail,
       hasCompression: turn.state.blocks.length > 0,
     });
     rebuilt = outbound.messages;
+    origins = rebuilt.map((message) => originByMessage.get(message));
     if (outbound.appendedTail > 0) {
       logInfo("live-only-tail", { sid, event: "appended", tail: outbound.appendedTail, outMsgs: rebuilt.length });
     }
@@ -721,14 +745,46 @@ function wireContextTransform(pi: ExtensionAPI, runtime: AcpRuntime, standDownIf
     // tag applied, so there is no meaningful "no change" case to short-circuit.
     // Capture the provider-bound prefix for the `session` summary model (#241).
     runtime.setLastSentMessages(sid, rebuilt);
-    debug.event("context-out", { outMsgs: rebuilt.length, injected: turn.nudge?.shouldInject ?? false, emergency: turn.nudge?.breakdown?.emergencyOverride === 1 });
-    return { messages: rebuilt };
+    const outMessages = fullInput ? reinsertHostSystemMessages(fullInput, rebuilt, origins, entries) : rebuilt;
+    debug.event("context-out", { outMsgs: outMessages.length, injected: turn.nudge?.shouldInject ?? false, emergency: turn.nudge?.breakdown?.emergencyOverride === 1 });
+    return outMessages;
     } catch (e) {
       logThrow("context", e, { sid, phase: "transform" });
       throw e;
     } finally {
       release();
     }
+  };
+
+  const toContextResult = (out: AgentMessage[] | undefined) => (out ? { messages: out } : undefined);
+
+  pi.on("context", async (event, ctx) => {
+    if (hostUsesContextWithSystem) return;
+    const out = await transform(event.messages, ctx);
+    if (out) legacyContextTransformed = true;
+    return toContextResult(out);
+  });
+
+  // Pi 1.x only: the full transcript keeps the leading system message and any
+  // mid-conversation prompt/tool patches. Older hosts never emit this event
+  // and stay on the legacy `context` path above. The cast keeps the pinned Pi
+  // 0.83 dev types (which predate this event) compiling.
+  const onContextWithSystem = pi.on.bind(pi) as unknown as (
+    event: "context_with_system",
+    handler: (event: { messages: AgentMessage[] }, ctx: ExtensionContext) => Promise<{ messages: AgentMessage[] } | undefined>,
+  ) => void;
+  onContextWithSystem("context_with_system", async (event, ctx) => {
+    const firstRun = !hostUsesContextWithSystem;
+    hostUsesContextWithSystem = true;
+    // The legacy `context` handler already transformed this first request;
+    // Pi collapsed its system messages but the first turn has no patches yet.
+    if (firstRun && legacyContextTransformed) {
+      legacyContextTransformed = false;
+      return;
+    }
+    const fullInput = event.messages;
+    const visible = fullInput.filter((message) => (message as { role?: unknown }).role !== "system");
+    return toContextResult(await transform(visible, ctx, fullInput));
   });
 }
 

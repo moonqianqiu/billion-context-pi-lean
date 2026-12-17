@@ -15,4 +15,4 @@ export {
   SIDECAR_SCHEMA_VERSION,
   sidecarProducer
 };
-//# sourceMappingURL=chunk-2JDUNOKK.js.map
+//# sourceMappingURL=chunk-3KLZLQD2.js.map

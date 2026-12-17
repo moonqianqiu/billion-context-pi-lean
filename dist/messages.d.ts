@@ -71,7 +71,7 @@ export declare function extractText(content: unknown): string;
 export declare function thinkingTokenCount(content: unknown): number;
 export declare function countImageBlocks(content: unknown): number;
 export declare const TRUNCATION_MARKER = "[truncated for context space]";
-export declare function coreOutToAgentMessages(coreOut: CoreMessage[], originalById: Map<string, AgentMessage>): AgentMessage[];
+export declare function coreOutToAgentMessages(coreOut: CoreMessage[], originalById: Map<string, AgentMessage>, origins?: Array<string | undefined>): AgentMessage[];
 export interface LatestUserGuardResult {
     messages: CoreMessage[];
     /** Id of the latest user message whose kernel truncation was undone. */

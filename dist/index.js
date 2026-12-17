@@ -2,7 +2,7 @@ import {
   SIDECAR_SCHEMA_VERSION,
   __export,
   sidecarProducer
-} from "./chunk-2JDUNOKK.js";
+} from "./chunk-3KLZLQD2.js";
 
 // src/config-dir.ts
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
@@ -12550,7 +12550,7 @@ function safeStringify(value) {
     return String(value);
   }
 }
-function coreOutToAgentMessages(coreOut, originalById) {
+function coreOutToAgentMessages(coreOut, originalById, origins) {
   const out = [];
   const emittedSplit = /* @__PURE__ */ new Set();
   const kernelTextByCallId = /* @__PURE__ */ new Map();
@@ -12564,7 +12564,10 @@ function coreOutToAgentMessages(coreOut, originalById) {
     const hashIdx = core.id.indexOf("#");
     if (hashIdx < 0) {
       const original2 = originalById.get(core.id);
-      if (original2) out.push(patchRefTag(original2, core));
+      if (original2) {
+        out.push(patchRefTag(original2, core));
+        origins?.push(core.id);
+      }
       continue;
     }
     const baseId = core.id.substring(0, hashIdx);
@@ -12576,6 +12579,7 @@ function coreOutToAgentMessages(coreOut, originalById) {
       coreOut.filter((c) => c.id.startsWith(`${baseId}#`) && !c.id.startsWith("acp_summary_")).map((c) => c.toolCallId).filter((id) => !!id)
     );
     out.push(reconstructToolCallMessage(original, core, survivingCallIds, kernelTextByCallId));
+    origins?.push(baseId);
   }
   return out;
 }
@@ -21321,6 +21325,52 @@ function carryHostSystemMessages(rebuilt, input) {
   });
   return changed ? patched : rebuilt;
 }
+function producesVisibleContext(entry) {
+  switch (entry.type) {
+    case "message":
+      return !isSystem(entry.message);
+    case "custom_message":
+    case "compaction":
+      return true;
+    case "branch_summary":
+      return Boolean(entry.summary);
+    default:
+      return false;
+  }
+}
+function reinsertHostSystemMessages(fullInput, rebuilt, origins, entries) {
+  const visibleEntryOrder = [];
+  const entryOrderById = /* @__PURE__ */ new Map();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    entryOrderById.set(entry.id, i);
+    if (producesVisibleContext(entry)) visibleEntryOrder.push(i);
+  }
+  const systems = [];
+  let visibleBefore = 0;
+  for (const message of fullInput) {
+    if (!isSystem(message)) {
+      visibleBefore++;
+      continue;
+    }
+    const anchorOrder = visibleBefore < visibleEntryOrder.length ? visibleEntryOrder[visibleBefore] : Number.POSITIVE_INFINITY;
+    systems.push({ message, anchorOrder });
+  }
+  if (systems.length === 0) return rebuilt;
+  const out = [];
+  let sysIdx = 0;
+  for (let i = 0; i < rebuilt.length; i++) {
+    const origin = origins[i];
+    const anchor = origin !== void 0 ? entryOrderById.get(origin) : void 0;
+    const messageAnchor = anchor ?? Number.POSITIVE_INFINITY;
+    while (sysIdx < systems.length && systems[sysIdx].anchorOrder <= messageAnchor) {
+      out.push(systems[sysIdx++].message);
+    }
+    out.push(rebuilt[i]);
+  }
+  while (sysIdx < systems.length) out.push(systems[sysIdx++].message);
+  return out;
+}
 
 // src/tool-pair-sanitizer.ts
 function sanitizeToolPairing(messages) {
@@ -21368,7 +21418,8 @@ function prepareHistoryForSend({ messages, blocks, entries, reasoningDrop, degen
       originals.set(entry.id, { role: "user", content });
     }
   }
-  const rebuilt = inlineBlockSummaries(coreOutToAgentMessages(messages, originals), blocks);
+  const origins = [];
+  const rebuilt = inlineBlockSummaries(coreOutToAgentMessages(messages, originals, origins), blocks);
   const withoutThinking = dropCompressReasoning(rebuilt, reasoningDrop);
   const droppedThinkingChars = withoutThinking === rebuilt ? 0 : countThinkingChars(rebuilt) - countThinkingChars(withoutThinking);
   const cfg = resolveDegenerationGuard(degenerationGuard);
@@ -21376,9 +21427,13 @@ function prepareHistoryForSend({ messages, blocks, entries, reasoningDrop, degen
   const collapsed = collapseAssistantDegeneration(withoutThinking, cfg);
   const maxCollapsedRun = collapsed.evidence.reduce((max, e) => e.runs.reduce((m2, r) => Math.max(m2, r.count), max), 0);
   const recoveryRun = tailRuns ? [...tailRuns].sort((a, b2) => b2.count - a.count)[0] : void 0;
-  if (tailRuns) collapsed.messages.push(degenerationNotice(tailRuns));
+  if (tailRuns) {
+    collapsed.messages.push(degenerationNotice(tailRuns));
+    origins.push(void 0);
+  }
   return {
     messages: collapsed.messages,
+    origins,
     droppedThinkingChars,
     collapsedMessages: collapsed.evidence.length,
     maxCollapsedRun,
@@ -22623,7 +22678,9 @@ function wireBeforeProviderRequest(pi, runtime, standDownIfProxied) {
   });
 }
 function wireContextTransform(pi, runtime, standDownIfProxied, idle) {
-  pi.on("context", async (event, ctx) => {
+  let hostUsesContextWithSystem = false;
+  let legacyContextTransformed = false;
+  const transform = async (inputMessages, ctx, fullInput) => {
     if (runtime.refused) return;
     if (standDownIfProxied(ctx)) return;
     const sid = ctx.sessionManager.getSessionId();
@@ -22684,7 +22741,7 @@ function wireContextTransform(pi, runtime, standDownIfProxied, idle) {
       debug.event("context-in", {
         sid,
         modelId,
-        eventMsgs: event.messages?.length ?? 0,
+        eventMsgs: inputMessages.length,
         entries: entries.length,
         coreMsgs: coreMessages.length,
         tokenCount,
@@ -22804,6 +22861,7 @@ function wireContextTransform(pi, runtime, standDownIfProxied, idle) {
         degenerationGuard: runtime.adapter.degenerationGuard
       });
       let rebuilt = history.messages;
+      let origins = history.origins;
       if (history.droppedThinkingChars > 0) {
         debug.event("reasoning-drop", { sid, droppedChars: history.droppedThinkingChars, drop: reasoningDrop.drop, threshold: reasoningDrop.threshold });
       }
@@ -22843,6 +22901,7 @@ function wireContextTransform(pi, runtime, standDownIfProxied, idle) {
         if (!alreadyShown) {
           const prompts = nudgePrompts(runtime);
           rebuilt.push(nudgeMessage(turn.nudge, turn.state.blocks.filter((b2) => b2.active), prompts, activeNudgeSections(runtime, ctx)));
+          origins.push(void 0);
           nudgeInjected = true;
           const rendered = renderNudgeText(turn.nudge, prompts, activeNudgeSections(runtime, ctx));
           const top = [...turn.nudge.compressibleRanges].sort((a, b2) => b2.tokens - a.tokens)[0];
@@ -22875,6 +22934,7 @@ ${rendered.text}${example}`);
         if (ranges.length > 0) {
           const forced = { ...turn.nudge, compressibleRanges: ranges };
           rebuilt.push(nudgeMessage(forced, turn.state.blocks.filter((b2) => b2.active), nudgePrompts(runtime), activeNudgeSections(runtime, ctx)));
+          origins.push(void 0);
           logInfo("idle-compact", { sid, event: "nudge-injected", ranges: ranges.length });
         }
       }
@@ -22885,13 +22945,17 @@ ${rendered.text}${example}`);
           ctx.ui.notify(`[ACP] compress failed ${outcome.count}\xD7 this turn \u2014 nudge paused until the next user message (emergency truncation still active).`);
         }
       }
+      const originByMessage = /* @__PURE__ */ new Map();
+      for (let i = 0; i < rebuilt.length; i++) originByMessage.set(rebuilt[i], origins[i]);
+      const liveTail = liveOnlyTailCached(sid, entries, inputMessages);
       const outbound = finalizeOutboundMessages({
         messages: rebuilt,
-        liveMessages: event.messages,
-        liveTail: liveOnlyTailCached(sid, entries, event.messages),
+        liveMessages: inputMessages,
+        liveTail,
         hasCompression: turn.state.blocks.length > 0
       });
       rebuilt = outbound.messages;
+      origins = rebuilt.map((message) => originByMessage.get(message));
       if (outbound.appendedTail > 0) {
         logInfo("live-only-tail", { sid, event: "appended", tail: outbound.appendedTail, outMsgs: rebuilt.length });
       }
@@ -22902,14 +22966,34 @@ ${rendered.text}${example}`);
         logWarn("tool-pair-sanitize", { sid, event: "dropped-orphan-results", count: outbound.droppedResults.length, droppedResults: outbound.droppedResults });
       }
       runtime.setLastSentMessages(sid, rebuilt);
-      debug.event("context-out", { outMsgs: rebuilt.length, injected: turn.nudge?.shouldInject ?? false, emergency: turn.nudge?.breakdown?.emergencyOverride === 1 });
-      return { messages: rebuilt };
+      const outMessages = fullInput ? reinsertHostSystemMessages(fullInput, rebuilt, origins, entries) : rebuilt;
+      debug.event("context-out", { outMsgs: outMessages.length, injected: turn.nudge?.shouldInject ?? false, emergency: turn.nudge?.breakdown?.emergencyOverride === 1 });
+      return outMessages;
     } catch (e) {
       logThrow("context", e, { sid, phase: "transform" });
       throw e;
     } finally {
       release();
     }
+  };
+  const toContextResult = (out) => out ? { messages: out } : void 0;
+  pi.on("context", async (event, ctx) => {
+    if (hostUsesContextWithSystem) return;
+    const out = await transform(event.messages, ctx);
+    if (out) legacyContextTransformed = true;
+    return toContextResult(out);
+  });
+  const onContextWithSystem = pi.on.bind(pi);
+  onContextWithSystem("context_with_system", async (event, ctx) => {
+    const firstRun = !hostUsesContextWithSystem;
+    hostUsesContextWithSystem = true;
+    if (firstRun && legacyContextTransformed) {
+      legacyContextTransformed = false;
+      return;
+    }
+    const fullInput = event.messages;
+    const visible = fullInput.filter((message) => message.role !== "system");
+    return toContextResult(await transform(visible, ctx, fullInput));
   });
 }
 var lastPackPromptGateKeys = null;

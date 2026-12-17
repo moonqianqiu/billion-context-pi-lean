@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { carryHostSystemMessages } from "../src/system-passthrough.js";
-import type { SessionMessageEntry } from "@earendil-works/pi-coding-agent";
+import { carryHostSystemMessages, reinsertHostSystemMessages } from "../src/system-passthrough.js";
+import type { SessionEntry, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 
 type AgentMessage = SessionMessageEntry["message"];
 
@@ -94,4 +94,71 @@ test("non-system message order and identity are preserved when carrying", () => 
   const sys = system("p", { toolsAdded: [TOOL] });
   const out = carryHostSystemMessages([u1, a1, u2] as AgentMessage[], [sys, u1, a1, u2] as AgentMessage[]) as object[];
   assert.deepEqual(out.slice(1), [u1, a1, u2]);
+});
+
+function entry(id: string, message: object): SessionEntry {
+  return { type: "message", id, parentId: null, timestamp: "", message } as SessionMessageEntry;
+}
+
+test("reinsertHostSystemMessages keeps head and mid-conversation patches in place", () => {
+  const head = system("head");
+  const patch = system("Updated soul", { sections: { soul: "B" }, timestamp: 20 });
+  const q1 = user("q1");
+  const a1 = assistant("a1");
+  const q2 = user("q2");
+  const entries = [
+    entry("e-head", head),
+    entry("e-q1", q1),
+    entry("e-a1", a1),
+    entry("e-patch", patch),
+    entry("e-q2", q2),
+  ];
+  const rebuilt = [q1, a1, q2] as AgentMessage[];
+  const out = reinsertHostSystemMessages([head, q1, a1, patch, q2] as AgentMessage[], rebuilt, ["e-q1", "e-a1", "e-q2"], entries);
+  assert.deepEqual(out, [head, q1, a1, patch, q2]);
+  assert.equal(out[0], head);
+  assert.equal(out[3], patch);
+  assert.equal(out[1], q1);
+});
+
+test("reinsertHostSystemMessages anchors a patch to the next surviving entry when earlier entries were compressed", () => {
+  const head = system("head");
+  const patch = system("patch");
+  const old = user("old compressed message");
+  const q2 = user("q2");
+  const entries = [
+    entry("e-head", head),
+    entry("e-old", old),
+    entry("e-patch", patch),
+    entry("e-q2", q2),
+  ];
+  const out = reinsertHostSystemMessages([head, old, patch, q2] as AgentMessage[], [q2] as AgentMessage[], ["e-q2"], entries);
+  assert.deepEqual(out, [head, patch, q2]);
+});
+
+test("reinsertHostSystemMessages preserves synthetic trailing system time before the latest surviving user", () => {
+  const head = system("head");
+  const patch = system("patch");
+  const time = system("now");
+  const q1 = user("q1");
+  const a1 = assistant("a1");
+  const q2 = user("q2");
+  const q3 = user("q3");
+  const entries = [
+    entry("e-head", head),
+    entry("e-q1", q1),
+    entry("e-a1", a1),
+    entry("e-patch", patch),
+    entry("e-q2", q2),
+    entry("e-q3", q3),
+  ];
+  const fullInput = [head, q1, a1, q2, patch, time, q3] as AgentMessage[];
+  const rebuilt = [q1, a1, q2, q3] as AgentMessage[];
+  const out = reinsertHostSystemMessages(fullInput, rebuilt, ["e-q1", "e-a1", "e-q2", "e-q3"], entries);
+  assert.deepEqual(out, [head, q1, a1, q2, patch, time, q3]);
+});
+
+test("reinsertHostSystemMessages is a strict no-op without system messages", () => {
+  const rebuilt = [user("q")] as AgentMessage[];
+  assert.equal(reinsertHostSystemMessages([user("q")] as AgentMessage[], rebuilt, ["u"], []), rebuilt);
 });

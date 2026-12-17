@@ -14,6 +14,7 @@ export declare function prepareHistoryForSend({ messages, blocks, entries, reaso
     degenerationGuard?: boolean | DegenerationGuardConfig;
 }): {
     messages: import("@earendil-works/pi-agent-core").AgentMessage[];
+    origins: (string | undefined)[];
     droppedThinkingChars: number;
     collapsedMessages: number;
     maxCollapsedRun: number;

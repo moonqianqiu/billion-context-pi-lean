@@ -365,6 +365,7 @@ function safeStringify(value: unknown): string {
 export function coreOutToAgentMessages(
   coreOut: CoreMessage[],
   originalById: Map<string, AgentMessage>,
+  origins?: Array<string | undefined>,
 ): AgentMessage[] {
   const out: AgentMessage[] = [];
   const emittedSplit = new Set<string>();
@@ -381,7 +382,10 @@ export function coreOutToAgentMessages(
     const hashIdx = core.id.indexOf("#");
     if (hashIdx < 0) {
       const original = originalById.get(core.id);
-      if (original) out.push(patchRefTag(original, core));
+      if (original) {
+        out.push(patchRefTag(original, core));
+        origins?.push(core.id);
+      }
       continue;
     }
 
@@ -400,6 +404,7 @@ export function coreOutToAgentMessages(
     );
 
     out.push(reconstructToolCallMessage(original, core, survivingCallIds, kernelTextByCallId));
+    origins?.push(baseId);
   }
 
   return out;
