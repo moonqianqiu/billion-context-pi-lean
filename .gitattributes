@@ -1,3 +1,4 @@
 tests/fixtures/** -text
 dist/** text eol=lf linguist-generated=true
+src/** text eol=lf
 patches/** -text

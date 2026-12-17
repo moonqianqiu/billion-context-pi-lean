@@ -76,6 +76,7 @@ Pi 1.x 的 `context` 钩子不包含 system 消息；只要某个 `context` 处�
 
 - `ci.yml`：保留 `ubuntu-latest` 和 `windows-latest`，只跑 Node 24；`dist/` 一致性检查只在 Linux job 执行。
 - `e2e.yml`：只保留 `ubuntu-latest` 的真实 Pi 场景（Node 22，覆盖最低 LTS）；移除 Windows E2E 和 Docker job。
+- 所有 workflow 升级到 `actions/checkout@v7`、`actions/setup-node@v7`（Node 24 runtime），避免 Node 20 deprecated 警告。
 - `Dockerfile.e2e` 暂时保留，供本地手动构建使用，不再由 CI 执行。
 
 ### 3. npm 发布 workflow
@@ -89,7 +90,12 @@ Pi 1.x 的 `context` 钩子不包含 system 消息；只要某个 `context` 处�
   ```
   并通过环境变量 `NPM_CONFIG_REGISTRY=https://registry.npmjs.org` 与 `actions/setup-node` 的 `registry-url` 固定到官方源，避免使用本机配置的 npmmirror 镜像。
 
-### 4. 首次手动发布与 Trusted Publisher 配置
+### 4. 跨平台构建一致性
+
+- `.gitattributes` 固定 `src/**` 使用 LF，避免 Windows 的 CRLF 导致 esbuild 生成不同的 chunk 哈希。
+- 重新构建后的 `dist` 使用 Linux/Windows 一致的 chunk 名 `chunk-2JDUNOKK.js`，Linux CI 的 `dist/` 一致性检查可通过。
+
+### 5. 首次手动发布与 Trusted Publisher 配置
 
 Trusted Publisher 需要 npm 上已存在该包后才能配置，因此第一次需手动发布：
 
