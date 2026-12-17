@@ -62,3 +62,46 @@ Pi 1.x 的 `context` 钩子不包含 system 消息；只要某个 `context` 处�
 3. **首次请求/热重载**：由于采用懒检测，扩展每次启动后的第一轮请求会先走旧 `context` 路径。全新会话第一轮没有补丁，无影响；若在已有中段补丁的会话中热重载扩展，该轮会被 Pi 合并成 head（语义仍正确，但该次缓存前缀会重建一次），后续请求恢复增量。
 4. **前置扩展假设**：`reinsertHostSystemMessages` 按“输入可见消息数量 ↔ entries 中可见 entry 顺序”对齐，假设更早执行的 `context_with_system` 处理器只改写 system 消息，不新增、删除或重排普通对话消息；当前小满扩展满足该假设。
 5. **尾部合成消息边界**：输入中位于所有可见消息之后的 system 消息阈值记为 `Infinity`，会落在末尾合成消息/live tail 之前；常规场景（system 时间/补丁在最后一条 user 前）不受影响。
+
+## 构建与发布改动（fork 特有）
+
+### 1. 包名与元信息
+
+- npm 包名改为 `@moonqianqiu/billion-context-pi-lean`。
+- `package.json` 的 `homepage`、`repository`、`bugs` 指向 fork `moonqianqiu/billion-context-pi-lean`。
+- `package.json` 与 `package-lock.json` 的版本号继续保留 `0.5.2`，与上游版本保持一致，便于判断当前代码对应的上游版本。
+- 上游原有文档不改动。
+
+### 2. GitHub Actions 精简
+
+- `ci.yml`：保留 `ubuntu-latest` 和 `windows-latest`，只跑 Node 24；`dist/` 一致性检查只在 Linux job 执行。
+- `e2e.yml`：只保留 `ubuntu-latest` 的真实 Pi 场景（Node 22，覆盖最低 LTS）；移除 Windows E2E 和 Docker job。
+- `Dockerfile.e2e` 暂时保留，供本地手动构建使用，不再由 CI 执行。
+
+### 3. npm 发布 workflow
+
+- 新增 `.github/workflows/publish.yml`，在推送 `v*` tag 时触发。
+- 使用 npm Trusted Publisher（GitHub OIDC，`id-token: write`），不保存长期 `NPM_TOKEN`。
+- 发布前校验 tag（去掉前缀 `v`）与 `package.json` 版本一致，并执行 `npm ci`、`npm run check`。
+- 发布命令显式指定官方 registry：
+  ```bash
+  npm publish --access public --provenance
+  ```
+  并通过环境变量 `NPM_CONFIG_REGISTRY=https://registry.npmjs.org` 与 `actions/setup-node` 的 `registry-url` 固定到官方源，避免使用本机配置的 npmmirror 镜像。
+
+### 4. 首次手动发布与 Trusted Publisher 配置
+
+Trusted Publisher 需要 npm 上已存在该包后才能配置，因此第一次需手动发布：
+
+```bash
+npm login --registry=https://registry.npmjs.org
+npm publish --registry=https://registry.npmjs.org --access public
+```
+
+首次发布后，在 npmjs.com 的包设置中配置 Trusted Publisher：
+
+- Owner：`moonqianqiu`
+- Repository：`billion-context-pi-lean`
+- Workflow：`publish.yml`
+
+之后推送版本匹配的 `vX.Y.Z` tag 即可由 `publish.yml` 自动发布。注意 npm 不允许覆盖已发布版本，后续再次发布时 `package.json` 版本号必须递增。

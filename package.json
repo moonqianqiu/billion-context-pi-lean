@@ -1,5 +1,5 @@
 {
-	"name": "billion-context-pi-lean",
+	"name": "@moonqianqiu/billion-context-pi-lean",
 	"version": "0.5.2",
 	"description": "Lean fork of billion-context-pi for Pi: long-session context compression with an optional cheap summary model, and a much shorter always-on prompt.",
 	"main": "dist/index.js",
@@ -28,13 +28,13 @@
 		"LICENSE"
 	],
 	"sideEffects": false,
-	"homepage": "https://github.com/kunkun9527/billion-context-pi-lean",
+	"homepage": "https://github.com/moonqianqiu/billion-context-pi-lean",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/kunkun9527/billion-context-pi-lean.git"
+		"url": "git+https://github.com/moonqianqiu/billion-context-pi-lean.git"
 	},
 	"bugs": {
-		"url": "https://github.com/kunkun9527/billion-context-pi-lean/issues"
+		"url": "https://github.com/moonqianqiu/billion-context-pi-lean/issues"
 	},
 	"publishConfig": {
 		"access": "public"
